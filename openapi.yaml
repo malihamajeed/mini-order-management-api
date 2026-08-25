@@ -1,0 +1,571 @@
+openapi: 3.0.3
+info:
+  title: Mini Order Management API
+  description: >
+    Sanctum-authenticated API for a small storefront: user registration/login,
+    a product catalog (public browsing, auth-protected mutations, soft
+    deletes), and an order system with row-locked stock handling, queued
+    post-processing, and email confirmation.
+  version: "1.0.0"
+servers:
+  - url: http://127.0.0.1:8000/api
+    description: Local development (php artisan serve)
+
+tags:
+  - name: Auth
+    description: Registration, login, logout, and the current user.
+  - name: Products
+    description: Public catalog browsing plus auth-protected mutations.
+  - name: Orders
+    description: Placing and viewing orders. Always scoped to the authenticated user.
+
+security: []
+
+paths:
+  /register:
+    post:
+      tags: [Auth]
+      summary: Register a new user
+      description: Creates a user and returns a fresh Sanctum API token. Rate limited to 5 requests/minute per IP.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterRequest'
+            example:
+              name: Alice Example
+              email: alice@example.com
+              password: password123
+      responses:
+        '201':
+          description: User created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthResponse'
+        '422':
+          description: Validation error (e.g. email already taken)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ValidationErrorResponse'
+        '429':
+          description: Too many attempts
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /login:
+    post:
+      tags: [Auth]
+      summary: Log in
+      description: Authenticates a user and returns a fresh Sanctum API token. Rate limited to 5 requests/minute per IP.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+            example:
+              email: demo@example.com
+              password: password
+      responses:
+        '200':
+          description: Authenticated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthResponse'
+        '422':
+          description: Invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ValidationErrorResponse'
+              example:
+                message: "The provided credentials are incorrect."
+                errors:
+                  email: ["The provided credentials are incorrect."]
+        '429':
+          description: Too many attempts
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /logout:
+    post:
+      tags: [Auth]
+      summary: Log out
+      description: Revokes the Sanctum token used to authenticate the current request.
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Logged out
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                    example: Logged out successfully.
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+
+  /user:
+    get:
+      tags: [Auth]
+      summary: Get the current authenticated user
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: The current user
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/User'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+
+  /products:
+    get:
+      tags: [Products]
+      summary: List products
+      description: >
+        Public, paginated product listing with optional search/filter/sort
+        query params. Cached (60s TTL, version-counter invalidated on any
+        product write).
+      security: []
+      parameters:
+        - in: query
+          name: search
+          schema: { type: string, maxLength: 255 }
+          description: Case-insensitive substring match against name or description.
+        - in: query
+          name: min_price
+          schema: { type: number, format: float, minimum: 0 }
+        - in: query
+          name: max_price
+          schema: { type: number, format: float, minimum: 0 }
+        - in: query
+          name: in_stock
+          schema: { type: string, example: "true" }
+          description: When truthy ("true"/"1"), only returns products with stock > 0.
+        - in: query
+          name: sort_by
+          schema: { type: string, enum: [name, price, stock, created_at] }
+          description: Whitelisted sort column; any other value 422s.
+        - in: query
+          name: sort_dir
+          schema: { type: string, enum: [asc, desc] }
+        - in: query
+          name: per_page
+          schema: { type: integer, minimum: 1, maximum: 100, default: 15 }
+        - in: query
+          name: page
+          schema: { type: integer, minimum: 1, default: 1 }
+      responses:
+        '200':
+          description: Paginated product list
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProductCollectionResponse'
+        '422':
+          description: Invalid query parameter (e.g. an unwhitelisted sort_by)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ValidationErrorResponse'
+    post:
+      tags: [Products]
+      summary: Create a product
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StoreProductRequest'
+            example:
+              name: Wireless Mouse
+              description: Ergonomic 2.4GHz wireless mouse with adjustable DPI.
+              price: 19.99
+              stock: 150
+              sku: ELEC-MOU-001
+      responses:
+        '201':
+          description: Product created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProductResponse'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '422':
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ValidationErrorResponse'
+
+  /products/{product}:
+    parameters:
+      - in: path
+        name: product
+        required: true
+        schema: { type: integer }
+    get:
+      tags: [Products]
+      summary: Show a product
+      security: []
+      responses:
+        '200':
+          description: The product
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProductResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      tags: [Products]
+      summary: Update a product (full or partial - PATCH is also accepted on this path)
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateProductRequest'
+            example:
+              stock: 140
+      responses:
+        '200':
+          description: Updated product
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProductResponse'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ValidationErrorResponse'
+    delete:
+      tags: [Products]
+      summary: Soft-delete a product
+      security: [{ bearerAuth: [] }]
+      responses:
+        '204':
+          description: Deleted (soft delete - row remains for order history)
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /orders:
+    get:
+      tags: [Orders]
+      summary: List the authenticated user's own orders
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: query
+          name: per_page
+          schema: { type: integer, default: 15 }
+      responses:
+        '200':
+          description: Paginated order list, newest first
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderCollectionResponse'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+    post:
+      tags: [Orders]
+      summary: Create an order
+      description: >
+        Locks each product row (SELECT ... FOR UPDATE) inside a DB
+        transaction, snapshots unit prices, and computes totals with bcmath.
+        Returns 422 (InsufficientStockException) without persisting anything
+        if any line item's quantity exceeds available stock. On success, a
+        ProcessOrderJob is queued (after the transaction commits) to flip
+        status to 'completed' and send a confirmation email.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StoreOrderRequest'
+            example:
+              items:
+                - product_id: 2
+                  quantity: 2
+      responses:
+        '201':
+          description: Order created (status starts as "processing")
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderResponse'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '422':
+          description: Validation error, or insufficient stock for one of the requested products
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ValidationErrorResponse'
+              examples:
+                insufficientStock:
+                  value:
+                    message: "Insufficient stock for product 'Webcam 1080p'. Requested: 1, available: 0."
+                validation:
+                  value:
+                    message: "The items.0.quantity field is required."
+                    errors:
+                      items.0.quantity: ["The items.0.quantity field is required."]
+
+  /orders/{order}:
+    get:
+      tags: [Orders]
+      summary: Show one of the authenticated user's orders
+      description: >
+        Scoped to the authenticated user's own orders; requesting another
+        user's order id returns 404 (not 403), so a non-owner can't even
+        confirm the id exists.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: order
+          required: true
+          schema: { type: integer }
+      responses:
+        '200':
+          description: The order
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderResponse'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: Sanctum personal access token, returned as `token` by /register and /login.
+
+  responses:
+    Unauthenticated:
+      description: Missing/invalid/expired token
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            message: Unauthenticated.
+    NotFound:
+      description: Resource not found
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            message: Not found.
+
+  schemas:
+    ErrorResponse:
+      type: object
+      properties:
+        message:
+          type: string
+
+    ValidationErrorResponse:
+      type: object
+      properties:
+        message:
+          type: string
+        errors:
+          type: object
+          additionalProperties:
+            type: array
+            items:
+              type: string
+
+    User:
+      type: object
+      properties:
+        id: { type: integer, example: 1 }
+        name: { type: string, example: "Demo User" }
+        email: { type: string, format: email, example: "demo@example.com" }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    RegisterRequest:
+      type: object
+      required: [name, email, password]
+      properties:
+        name: { type: string, maxLength: 255 }
+        email: { type: string, format: email, maxLength: 255 }
+        password: { type: string, format: password, minLength: 8 }
+
+    LoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email: { type: string, format: email }
+        password: { type: string, format: password }
+
+    AuthResponse:
+      type: object
+      description: The token is a top-level sibling of `data`, not nested inside it.
+      properties:
+        data:
+          $ref: '#/components/schemas/User'
+        token:
+          type: string
+          description: >-
+            Sanctum plain-text token ("{id}|{40 random chars}"). Send as
+            "Authorization: Bearer {token}".
+          example: "1|OvtyN366H2fskdHcQBctkSp4dmCbVj9mnNw0PjPMc04a1dac"
+
+    Product:
+      type: object
+      properties:
+        id: { type: integer, example: 1 }
+        name: { type: string, example: "Wireless Mouse" }
+        description: { type: string, nullable: true, example: "Ergonomic 2.4GHz wireless mouse with adjustable DPI." }
+        price: { type: string, description: "Decimal, serialized as a string (2dp).", example: "19.99" }
+        stock: { type: integer, example: 150 }
+        sku: { type: string, nullable: true, example: "ELEC-MOU-001" }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    StoreProductRequest:
+      type: object
+      required: [name, price, stock]
+      properties:
+        name: { type: string, maxLength: 255 }
+        description: { type: string, nullable: true }
+        price: { type: number, format: float, minimum: 0 }
+        stock: { type: integer, minimum: 0 }
+        sku: { type: string, nullable: true, maxLength: 100 }
+
+    UpdateProductRequest:
+      type: object
+      description: All fields optional ("sometimes"); only send what you want to change.
+      properties:
+        name: { type: string, maxLength: 255 }
+        description: { type: string, nullable: true }
+        price: { type: number, format: float, minimum: 0 }
+        stock: { type: integer, minimum: 0 }
+        sku: { type: string, nullable: true, maxLength: 100 }
+
+    ProductResponse:
+      type: object
+      properties:
+        data:
+          $ref: '#/components/schemas/Product'
+
+    PaginationLinks:
+      type: object
+      properties:
+        first: { type: string, nullable: true }
+        last: { type: string, nullable: true }
+        prev: { type: string, nullable: true }
+        next: { type: string, nullable: true }
+
+    PaginationMeta:
+      type: object
+      properties:
+        current_page: { type: integer }
+        from: { type: integer, nullable: true }
+        last_page: { type: integer }
+        path: { type: string }
+        per_page: { type: integer }
+        to: { type: integer, nullable: true }
+        total: { type: integer }
+
+    ProductCollectionResponse:
+      type: object
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/Product'
+        links:
+          $ref: '#/components/schemas/PaginationLinks'
+        meta:
+          $ref: '#/components/schemas/PaginationMeta'
+
+    OrderItem:
+      type: object
+      properties:
+        product_id: { type: integer, example: 2 }
+        product_name: { type: string, nullable: true, example: "Mechanical Keyboard" }
+        quantity: { type: integer, example: 2 }
+        unit_price: { type: string, example: "59.99" }
+        subtotal: { type: string, example: "119.98" }
+
+    Order:
+      type: object
+      properties:
+        id: { type: integer, example: 1 }
+        status: { type: string, enum: [processing, completed], example: "processing" }
+        total_price: { type: string, example: "119.98" }
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/OrderItem'
+        created_at: { type: string, format: date-time }
+
+    StoreOrderRequest:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            required: [product_id, quantity]
+            properties:
+              product_id: { type: integer }
+              quantity: { type: integer, minimum: 1 }
+
+    OrderResponse:
+      type: object
+      properties:
+        data:
+          $ref: '#/components/schemas/Order'
+
+    OrderCollectionResponse:
+      type: object
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/Order'
+        links:
+          $ref: '#/components/schemas/PaginationLinks'
+        meta:
+          $ref: '#/components/schemas/PaginationMeta'
