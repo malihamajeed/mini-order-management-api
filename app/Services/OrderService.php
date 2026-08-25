@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Exceptions\InsufficientStockException;
+use App\Jobs\ProcessOrderJob;
 use App\Models\Order;
 use App\Models\Product;
 use App\Models\User;
@@ -18,14 +19,12 @@ class OrderService
      * (SELECT ... FOR UPDATE) before checking/decrementing stock, so
      * concurrent requests for the same product can't oversell it.
      *
-     * Extension point for a later phase: once the order + items are
-     * committed here, an async follow-up step (e.g. dispatching an
-     * OrderCreated event/job that flips status to 'completed') can be
-     * added right before the return without touching the logic above.
+     * Once the order + items are committed, ProcessOrderJob is dispatched
+     * to flip status to 'completed' and email a confirmation asynchronously.
      */
     public function createOrder(User $user, array $items): Order
     {
-        return DB::transaction(function () use ($user, $items) {
+        $order = DB::transaction(function () use ($user, $items) {
             $orderItemsData = [];
             $totalPrice = '0';
 
@@ -79,5 +78,14 @@ class OrderService
 
             return $order->load('items.product');
         });
+
+        // Dispatched after DB::transaction() returns (i.e. against a
+        // committed order), never from inside the closure above: if the
+        // queue connection were ever swapped for a synchronous one, the job
+        // must not be able to run before the order/items are actually in
+        // the database.
+        ProcessOrderJob::dispatch($order);
+
+        return $order;
     }
 }
