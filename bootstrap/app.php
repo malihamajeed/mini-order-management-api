@@ -15,7 +15,11 @@ return Application::configure(basePath: dirname(__DIR__))
         health: '/up',
     )
     ->withMiddleware(function (Middleware $middleware) {
-        //
+        // Registers `throttle:api` on the framework's built-in `api`
+        // middleware group, which ->withRouting()'s `api:` entry above
+        // applies to every route in routes/api.php. The 'api' limiter itself
+        // is defined in App\Providers\AppServiceProvider::boot().
+        $middleware->throttleApi();
     })
     ->withExceptions(function (Exceptions $exceptions) {
         // Always render JSON (never Laravel's HTML error pages) for API requests.
