@@ -38,7 +38,7 @@ A REST API where authenticated users manage a product catalog and place orders a
    DB_PASSWORD=
    ```
 
-   Create the database itself first (Laravel doesn't create it for you):
+   Create the database itself first :
 
    ```sql
    CREATE DATABASE order_management_api CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
@@ -149,17 +149,6 @@ php artisan test
 
 26 feature tests cover auth (register/login/logout + validation), products (public browsing, auth-gated mutations, every search/filter/sort combination, soft delete), and orders (correct stock/total math, the 422+rollback path for insufficient stock, that a user only ever sees their own orders, and that `ProcessOrderJob` actually completes the order and sends the email). Tests run against an in-memory SQLite database (configured in `phpunit.xml`), so they never touch your real MySQL data.
 
-## Docker
-
-`Dockerfile` + `docker-compose.yml` provide `app` (PHP 8.3 CLI serving the API), `queue` (same image running `php artisan queue:work`), `db` (MySQL 8.4), and `redis` (Redis 7) containers, wired together via `.env.docker` (which points `CACHE_STORE`/`REDIS_HOST`/`DB_HOST` at the compose network instead of localhost).
-
-```bash
-docker compose up --build
-```
-
-The app is then reachable at `http://localhost:8000`. Run migrations/seeders inside the `app` container once it's up: `docker compose exec app php artisan migrate --seed`.
-
-> These files were written and reviewed carefully but **not** execution-tested — this environment doesn't have a Docker engine available. Please sanity-check on first run.
 
 ## Project structure notes
 
